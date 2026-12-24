@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Dropline</title>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef2f0, #111917);
+    --panel: light-dark(#ffffff, #1a2522);
+    --ink: light-dark(#14211d, #e6eeea);
+    --muted: light-dark(#52645d, #9db0a8);
+    --line: light-dark(#cfdad5, #30403a);
+    --accent: light-dark(#0c6350, #6fd3b5);
+    --on-accent: light-dark(#ffffff, #0b1f19);
+    --bad: light-dark(#a8321f, #ff9d8a);
+    --field: light-dark(#7b8d86, #6b7f77);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  header, main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+  header { padding-bottom: 0; }
+  h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  h2 { margin: 0 0 16px; font-size: 20px; }
+  h3 { margin: 24px 0 8px; font-size: 15px; color: var(--muted); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 32px; align-items: start; }
+  form, details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  form { padding: 20px; display: grid; gap: 16px; }
+  label, legend { font-weight: 600; font-size: 14px; }
+  label > input:not([type=checkbox]), label > textarea, label > select { display: block; width: 100%; margin-top: 4px; }
+  input:not([type=checkbox]), textarea, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--field); border-radius: 6px; padding: 8px 10px; }
+  textarea { min-height: 96px; resize: vertical; }
+  fieldset { border: 0; padding: 0; margin: 0; }
+  .check { display: inline-flex; gap: 8px; align-items: center; margin-right: 20px; font-weight: 400; min-height: 32px; }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  button, .button { font: inherit; font-weight: 600; min-height: 40px; padding: 6px 16px; border-radius: 6px; border: 1px solid var(--field); background: none; color: var(--ink); cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, .button:hover { border-color: var(--accent); color: var(--accent); }
+  .primary, .primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  video { width: 100%; max-height: 260px; background: #000; border-radius: 6px; }
+  progress { width: 100%; accent-color: var(--accent); }
+  .muted { color: var(--muted); font-size: 14px; }
+  .bad { color: var(--bad); }
+  .channels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; align-items: start; }
+  a { color: var(--accent); }
+  .post { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--line); }
+  .post time { white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actions button { min-height: 32px; padding: 2px 12px; font-size: 14px; }
+  @media (max-width: 820px) { main, .channels { grid-template-columns: minmax(0, 1fr); } header, main { padding: 16px; } }
+  .post strong { display: block; overflow-wrap: anywhere; }
+  .channel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; justify-items: start; }
+  .channel h2, .channel p, form p { margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dropline</h1>
+  <div class="channels">
+    <section class="channel" aria-labelledby="ytName">
+      <h2 id="ytName">YouTube</h2>
+      <p class="muted" id="ytStatus" role="status">Not connected</p>
+      <button id="connect" class="primary">Connect YouTube</button>
+      <p class="bad" id="ytError" role="alert" hidden></p>
+    </section>
+    <section class="channel" aria-labelledby="ttName">
+      <h2 id="ttName">TikTok</h2>
+      <p class="muted" id="ttStatus" role="status">Opens TikTok's own scheduler, where you sign in, add the video and choose a time.</p>
+      <button id="tiktok">Copy caption and open TikTok</button>
+    </section>
+  </div>
+</header>
+<main>
+  <form id="compose">
+    <h2 style="margin:0">Schedule a video</h2>
+    <label>Video <input type="file" name="file" accept="video/*" required></label>
+    <video controls hidden></video>
+    <label>Title <input name="title" maxlength="100" dir="auto" required></label>
+    <label>Caption <textarea name="caption" dir="auto"></textarea></label>
+    <label class="check"><input type="checkbox" name="madeForKids"> This video is made for kids</label>
+    <label>Date and time <input type="datetime-local" name="at" required></label>
+    <progress max="1" value="0" aria-label="Uploading to YouTube" hidden></progress>
+    <p id="message" role="status" hidden></p>
+    <button class="primary">Schedule on YouTube</button>
+  </form>
+  <section aria-labelledby="queueTitle">
+    <h2 id="queueTitle">YouTube queue</h2>
+    <p class="muted">Keep this page open until the upload finishes. After that you can close it, and YouTube publishes the video on time.</p>
+    <div id="queue"><p>Connect YouTube to see your scheduled videos.</p></div>
+  </section>
+</main>
+<script type="module">
+import { uploadVideo, loadChannel, validate } from './youtube.js';
+
+// Not a secret: Google shows this ID to every visitor. It only works on this website's address.
+const CLIENT_ID = '';
+const SCOPE = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
+
+const $ = (selector) => document.querySelector(selector);
+const compose = $('#compose');
+const preview = $('video');
+let token = ''; // kept in memory only, so closing the page signs you out
+let uploading = false;
+
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const show = (node, text, bad = false) => {
+  node.textContent = text;
+  node.hidden = !text;
+  node.classList.toggle('bad', bad);
+};
+
+async function refresh() {
+  const { name, queue } = await loadChannel(token);
+  $('#ytStatus').textContent = `Connected to ${name}`;
+  $('#connect').textContent = 'Switch account';
+  const nodes = [];
+  let day;
+  for (const video of queue) {
+    const date = new Date(video.at);
+    const label = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    if (label !== day) nodes.push(el('h3', { textContent: day = label }));
+    nodes.push(el('article', { className: 'post' },
+      el('time', { dateTime: date.toISOString(), textContent: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+      el('div', {},
+        el('strong', { dir: 'auto', textContent: video.title }),
+        el('a', { href: `https://studio.youtube.com/video/${video.id}/edit`, target: '_blank', rel: 'noreferrer', textContent: 'Change or delete in YouTube Studio' }))));
+  }
+  $('#queue').replaceChildren(...(nodes.length ? nodes : [el('p', { textContent: 'Nothing scheduled yet.' })]));
+}
+
+$('#connect').onclick = () => {
+  const error = $('#ytError');
+  show(error, '');
+  if (!CLIENT_ID) return show(error, 'YouTube sign-in is not set up yet. This site still needs its Google client ID.', true);
+  if (!window.google) return show(error, 'Google sign-in did not load. Turn off your ad blocker for this page, then reload.', true);
+  google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: SCOPE,
+    prompt: 'select_account',
+    error_callback: () => show(error, 'Sign-in was closed before it finished. Try again.', true),
+    callback: async (response) => {
+      if (!google.accounts.oauth2.hasGrantedAllScopes(response, ...SCOPE.split(' '))) {
+        return show(error, 'Dropline needs both YouTube permissions. Connect again and tick both.', true);
+      }
+      token = response.access_token;
+      try { await refresh(); } catch (err) { show(error, err.message, true); }
+    },
+  }).requestAccessToken();
+};
+
+$('#tiktok').onclick = async () => {
+  window.open('https://www.tiktok.com/tiktokstudio/upload', '_blank', 'noopener');
+  const caption = compose.caption.value;
+  if (!caption) return;
+  const copied = await navigator.clipboard.writeText(caption).then(() => true, () => false);
+  $('#ttStatus').textContent = copied ? 'Caption copied. Paste it in TikTok.' : 'Could not copy the caption. Copy it from the form below.';
+};
+
+compose.file.onchange = () => {
+  URL.revokeObjectURL(preview.src);
+  const file = compose.file.files[0];
+  preview.hidden = !file;
+  if (file) preview.src = URL.createObjectURL(file);
+};
+
+compose.onsubmit = async (event) => {
+  event.preventDefault();
+  const message = $('#message');
+  const submit = compose.querySelector('button');
+  const progress = $('progress');
+  const post = {
+    file: compose.file.files[0], title: compose.title.value, caption: compose.caption.value,
+    madeForKids: compose.madeForKids.checked, at: new Date(compose.at.value).getTime(),
+  };
+  const problem = token ? validate(post) : 'Connect YouTube first, using the button at the top.';
+  if (problem) return show(message, problem, true);
+  show(message, 'Uploading. Keep this page open.');
+  submit.disabled = uploading = true;
+  progress.value = 0;
+  progress.hidden = false;
+  try {
+    await uploadVideo(token, post, (value) => { progress.value = value; });
+    show(message, 'Scheduled on YouTube.');
+    compose.file.value = ''; // keeps the caption for TikTok, but stops an accidental second upload
+    compose.file.onchange();
+    await refresh().catch(() => {}); // the upload worked even if the list did not reload
+  } catch (err) { show(message, err.message, true); }
+  submit.disabled = uploading = false;
+  progress.hidden = true;
+};
+
+addEventListener('beforeunload', (event) => { if (uploading) event.preventDefault(); });
+
+const soon = Date.now() + 3600_000;
+compose.at.value = new Date(soon - new Date(soon).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+</script>
+</body>
+</html>
