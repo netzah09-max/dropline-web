@@ -65,7 +65,10 @@
     <section class="channel" aria-labelledby="ytName">
       <h2 id="ytName">YouTube</h2>
       <p class="muted" id="ytStatus" role="status">Not connected</p>
-      <button id="connect" class="primary">Connect YouTube</button>
+      <div class="actions">
+        <button id="connect" class="primary">Connect YouTube</button>
+        <button id="disconnect" hidden>Disconnect</button>
+      </div>
       <p class="bad" id="ytError" role="alert" hidden></p>
     </section>
     <section class="channel" aria-labelledby="ttName">
@@ -104,7 +107,8 @@ const SCOPE = 'https://www.googleapis.com/auth/youtube.upload https://www.google
 const $ = (selector) => document.querySelector(selector);
 const compose = $('#compose');
 const preview = $('video');
-let token = ''; // kept in memory only, so closing the page signs you out
+// Google ends each sign-in after about an hour. The channel name stays, and the next click renews the rest.
+let session = JSON.parse(localStorage.getItem('youtube') || '{}');
 let uploading = false;
 
 const el = (tag, props = {}, ...children) => {
@@ -118,10 +122,19 @@ const show = (node, text, bad = false) => {
   node.classList.toggle('bad', bad);
 };
 
+function remember(changes) {
+  session = changes ? { ...session, ...changes } : {};
+  if (changes) localStorage.setItem('youtube', JSON.stringify(session));
+  else localStorage.removeItem('youtube');
+  $('#ytStatus').textContent = session.name ? `Connected to ${session.name}` : 'Not connected';
+  $('#connect').textContent = session.name ? 'Switch account' : 'Connect YouTube';
+  $('#disconnect').hidden = !session.name;
+}
+const active = () => session.expires > Date.now() + 60_000;
+
 async function refresh() {
-  const { name, queue } = await loadChannel(token);
-  $('#ytStatus').textContent = `Connected to ${name}`;
-  $('#connect').textContent = 'Switch account';
+  const { name, queue } = await loadChannel(session.token);
+  remember({ name });
   const nodes = [];
   let day;
   for (const video of queue) {
@@ -137,24 +150,37 @@ async function refresh() {
   $('#queue').replaceChildren(...(nodes.length ? nodes : [el('p', { textContent: 'Nothing scheduled yet.' })]));
 }
 
-$('#connect').onclick = () => {
-  const error = $('#ytError');
-  show(error, '');
-  if (!CLIENT_ID) return show(error, 'YouTube sign-in is not set up yet. This site still needs its Google client ID.', true);
-  if (!window.google) return show(error, 'Google sign-in did not load. Turn off your ad blocker for this page, then reload.', true);
+// Call this straight from a click, or the browser blocks Google's window.
+const signIn = (prompt) => new Promise((resolve, reject) => {
+  if (!window.google) return reject(new Error('Google sign-in did not load. Turn off your ad blocker for this page, then reload.'));
   google.accounts.oauth2.initTokenClient({
     client_id: CLIENT_ID,
     scope: SCOPE,
-    prompt: 'select_account',
-    error_callback: () => show(error, 'Sign-in was closed before it finished. Try again.', true),
-    callback: async (response) => {
+    prompt,
+    error_callback: () => reject(new Error('Google sign-in did not finish. Allow pop-ups for this page, then try again.')),
+    callback: (response) => {
       if (!google.accounts.oauth2.hasGrantedAllScopes(response, ...SCOPE.split(' '))) {
-        return show(error, 'Dropline needs both YouTube permissions. Connect again and tick both.', true);
+        return reject(new Error('Dropline needs both YouTube permissions. Connect again and tick both.'));
       }
-      token = response.access_token;
-      try { await refresh(); } catch (err) { show(error, err.message, true); }
+      remember({ token: response.access_token, expires: Date.now() + response.expires_in * 1000 });
+      resolve();
     },
   }).requestAccessToken();
+});
+
+async function connect(prompt) {
+  show($('#ytError'), '');
+  try {
+    await signIn(prompt);
+    await refresh();
+  } catch (err) { show($('#ytError'), err.message, true); }
+}
+$('#connect').onclick = () => connect('select_account');
+$('#disconnect').onclick = () => {
+  if (session.token) window.google?.accounts.oauth2.revoke(session.token);
+  remember(null);
+  show($('#ytError'), '');
+  $('#queue').replaceChildren(el('p', { textContent: 'Connect YouTube to see your scheduled videos.' }));
 };
 
 $('#tiktok').onclick = async () => {
@@ -181,14 +207,15 @@ compose.onsubmit = async (event) => {
     file: compose.file.files[0], title: compose.title.value, caption: compose.caption.value,
     madeForKids: compose.madeForKids.checked, at: new Date(compose.at.value).getTime(),
   };
-  const problem = token ? validate(post) : 'Connect YouTube first, using the button at the top.';
+  const problem = session.name ? validate(post) : 'Connect YouTube first, using the button at the top.';
   if (problem) return show(message, problem, true);
-  show(message, 'Uploading. Keep this page open.');
   submit.disabled = uploading = true;
   progress.value = 0;
-  progress.hidden = false;
   try {
-    await uploadVideo(token, post, (value) => { progress.value = value; });
+    if (!active()) await signIn('');
+    show(message, 'Uploading. Keep this page open.');
+    progress.hidden = false;
+    await uploadVideo(session.token, post, (value) => { progress.value = value; });
     show(message, 'Scheduled on YouTube.');
     compose.file.value = ''; // keeps the caption for TikTok, but stops an accidental second upload
     compose.file.onchange();
@@ -197,6 +224,13 @@ compose.onsubmit = async (event) => {
   submit.disabled = uploading = false;
   progress.hidden = true;
 };
+
+remember({});
+if (active()) {
+  refresh().catch((err) => show($('#ytError'), err.message, true));
+} else if (session.name) {
+  $('#queue').replaceChildren(el('button', { textContent: 'Show my queue', onclick: () => connect('') }));
+}
 
 addEventListener('beforeunload', (event) => { if (uploading) event.preventDefault(); });
 
