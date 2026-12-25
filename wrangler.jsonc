@@ -1,0 +1,9 @@
+{
+  "name": "dropline",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // BUFFER_CLIENT_ID and ACCOUNT_ID are set on Cloudflare, not here.
+  "keep_vars": true,
+  "preview_urls": false,
+  "kv_namespaces": [{ "binding": "SESSIONS", "id": "6c0c6c6134c64f1dae069ed3af881376" }]
+}

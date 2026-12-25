@@ -73,8 +73,12 @@
     </section>
     <section class="channel" aria-labelledby="ttName">
       <h2 id="ttName">TikTok</h2>
-      <p class="muted" id="ttStatus" role="status">Opens TikTok's own scheduler, where you sign in, add the video and choose a time.</p>
-      <button id="tiktok">Copy caption and open TikTok</button>
+      <p class="muted" id="ttStatus" role="status">Not connected</p>
+      <div class="actions">
+        <button id="ttConnect" class="primary">Connect TikTok</button>
+        <button id="ttDisconnect" hidden>Disconnect</button>
+      </div>
+      <p class="bad" id="ttError" role="alert" hidden></p>
     </section>
   </div>
 </header>
@@ -83,22 +87,31 @@
     <h2 style="margin:0">Schedule a video</h2>
     <label>Video <input type="file" name="file" accept="video/*" required></label>
     <video controls hidden></video>
+    <fieldset>
+      <legend>Post to</legend>
+      <label class="check"><input type="checkbox" name="youtube" disabled> YouTube</label>
+      <label class="check"><input type="checkbox" name="tiktok" disabled> TikTok</label>
+    </fieldset>
     <label>Title <input name="title" maxlength="100" dir="auto" required></label>
     <label>Caption <textarea name="caption" dir="auto"></textarea></label>
-    <label class="check"><input type="checkbox" name="madeForKids"> This video is made for kids</label>
+    <p class="muted">TikTok shows only the caption. If you leave it empty, TikTok gets the title.</p>
+    <label class="check"><input type="checkbox" name="madeForKids"> This video is made for kids (YouTube)</label>
     <label>Date and time <input type="datetime-local" name="at" required></label>
-    <progress max="1" value="0" aria-label="Uploading to YouTube" hidden></progress>
+    <progress max="1" value="0" aria-label="Uploading" hidden></progress>
     <p id="message" role="status" hidden></p>
-    <button class="primary">Schedule on YouTube</button>
+    <button class="primary">Schedule</button>
   </form>
   <section aria-labelledby="queueTitle">
-    <h2 id="queueTitle">YouTube queue</h2>
-    <p class="muted">Keep this page open until the upload finishes. After that you can close it, and YouTube publishes the video on time.</p>
-    <div id="queue"><p>Connect YouTube to see your scheduled videos.</p></div>
+    <h2 id="queueTitle">Queue</h2>
+    <p class="muted">Keep this page open until the upload finishes. After that you can close it, and your video goes out on time.</p>
+    <div id="queue"></div>
   </section>
 </main>
 <script type="module">
 import { uploadVideo, loadChannel, validate } from './youtube.js';
+import { uploadTikTok, loadTikTok, disconnectTikTok, validateTikTok } from './tiktok.js';
+
+const WORKER = 'https://dropline.netzah09.workers.dev';
 
 // Not a secret: Google shows this ID to every visitor. It only works on this website's address.
 const CLIENT_ID = '1044984404370-05ur45jtvqg18n8kovro019uik34j1k9.apps.googleusercontent.com';
@@ -109,6 +122,9 @@ const compose = $('#compose');
 const preview = $('video');
 // Google ends each sign-in after about an hour. The channel name stays, and the next click renews the rest.
 let session = JSON.parse(localStorage.getItem('youtube') || '{}');
+let tiktok = JSON.parse(localStorage.getItem('tiktok') || '{}');
+let ytQueue = [];
+let ttQueue = [];
 let uploading = false;
 
 const el = (tag, props = {}, ...children) => {
@@ -129,25 +145,65 @@ function remember(changes) {
   $('#ytStatus').textContent = session.name ? `Connected to ${session.name}` : 'Not connected';
   $('#connect').textContent = session.name ? 'Switch account' : 'Connect YouTube';
   $('#disconnect').hidden = !session.name;
+  allow('youtube', session.name);
+}
+function rememberTikTok(changes) {
+  tiktok = changes ? { ...tiktok, ...changes } : {};
+  if (changes) localStorage.setItem('tiktok', JSON.stringify(tiktok));
+  else localStorage.removeItem('tiktok');
+  $('#ttStatus').textContent = tiktok.name ? `Connected to ${tiktok.name}` : 'Not connected';
+  $('#ttConnect').hidden = !!tiktok.session;
+  $('#ttDisconnect').hidden = !tiktok.session;
+  allow('tiktok', tiktok.session);
+}
+// Ticks a platform when it becomes connected, and leaves the user's own choice alone after that.
+function allow(platform, connected) {
+  const box = compose[platform];
+  if (box.disabled === !!connected) box.checked = !!connected;
+  box.disabled = !connected;
 }
 const active = () => session.expires > Date.now() + 60_000;
 
 async function refresh() {
   const { name, queue } = await loadChannel(session.token);
   remember({ name });
+  ytQueue = queue;
+  showQueue();
+}
+async function refreshTikTok() {
+  show($('#ttError'), '');
+  try {
+    const { name, queue } = await loadTikTok(WORKER, tiktok.session);
+    rememberTikTok({ name });
+    ttQueue = queue;
+    showQueue();
+  } catch (err) {
+    if (err.status === 401) rememberTikTok(null);
+    show($('#ttError'), err.status ? err.message : 'Could not reach TikTok scheduling. Reload the page to try again.', true);
+  }
+}
+
+function showQueue() {
+  const posts = [
+    ...ytQueue.map((post) => ({ ...post, place: 'YouTube', link: `https://studio.youtube.com/video/${post.id}/edit`, action: 'Change or delete in YouTube Studio' })),
+    ...ttQueue.map((post) => ({ ...post, place: 'TikTok', link: 'https://publish.buffer.com', action: 'Change or delete in Buffer' })),
+  ].sort((a, b) => a.at - b.at);
   const nodes = [];
   let day;
-  for (const video of queue) {
-    const date = new Date(video.at);
+  for (const post of posts) {
+    const date = new Date(post.at);
     const label = date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (label !== day) nodes.push(el('h3', { textContent: day = label }));
     nodes.push(el('article', { className: 'post' },
       el('time', { dateTime: date.toISOString(), textContent: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
       el('div', {},
-        el('strong', { dir: 'auto', textContent: video.title }),
-        el('a', { href: `https://studio.youtube.com/video/${video.id}/edit`, target: '_blank', rel: 'noreferrer', textContent: 'Change or delete in YouTube Studio' }))));
+        el('strong', { dir: 'auto', textContent: post.title }),
+        el('span', { className: 'muted', textContent: `${post.place} · ` }),
+        el('a', { href: post.link, target: '_blank', rel: 'noreferrer', textContent: post.action }))));
   }
-  $('#queue').replaceChildren(...(nodes.length ? nodes : [el('p', { textContent: 'Nothing scheduled yet.' })]));
+  if (session.name && !active()) nodes.push(el('button', { textContent: 'Show my YouTube queue', onclick: () => connect('') }));
+  if (!nodes.length) nodes.push(el('p', { textContent: session.name || tiktok.session ? 'Nothing scheduled yet.' : 'Connect YouTube or TikTok to see your scheduled videos.' }));
+  $('#queue').replaceChildren(...nodes);
 }
 
 // Call this straight from a click, or the browser blocks Google's window.
@@ -180,15 +236,23 @@ $('#disconnect').onclick = () => {
   if (session.token) window.google?.accounts.oauth2.revoke(session.token);
   remember(null);
   show($('#ytError'), '');
-  $('#queue').replaceChildren(el('p', { textContent: 'Connect YouTube to see your scheduled videos.' }));
+  ytQueue = [];
+  showQueue();
 };
 
-$('#tiktok').onclick = async () => {
-  window.open('https://www.tiktok.com/tiktokstudio/upload', '_blank', 'noopener');
-  const caption = compose.caption.value;
-  if (!caption) return;
-  const copied = await navigator.clipboard.writeText(caption).then(() => true, () => false);
-  $('#ttStatus').textContent = copied ? 'Caption copied. Paste it in TikTok.' : 'Could not copy the caption. Copy it from the form below.';
+$('#ttConnect').onclick = () => {
+  const nonce = crypto.randomUUID();
+  sessionStorage.setItem('nonce', nonce);
+  location.href = `${WORKER}/connect?nonce=${nonce}`;
+};
+$('#ttDisconnect').onclick = async () => {
+  try {
+    await disconnectTikTok(WORKER, tiktok.session);
+    rememberTikTok(null);
+    ttQueue = [];
+    showQueue();
+    show($('#ttError'), '');
+  } catch { show($('#ttError'), 'Could not disconnect. Try again.', true); }
 };
 
 compose.file.onchange = () => {
@@ -207,30 +271,68 @@ compose.onsubmit = async (event) => {
     file: compose.file.files[0], title: compose.title.value, caption: compose.caption.value,
     madeForKids: compose.madeForKids.checked, at: new Date(compose.at.value).getTime(),
   };
-  const problem = session.name ? validate(post) : 'Connect YouTube first, using the button at the top.';
+  const toYouTube = compose.youtube.checked;
+  const toTikTok = compose.tiktok.checked;
+  const problem = !toYouTube && !toTikTok ? 'Connect YouTube or TikTok at the top, then tick where to post.'
+    : (toYouTube && validate(post)) || (toTikTok && validateTikTok(post));
   if (problem) return show(message, problem, true);
   submit.disabled = uploading = true;
-  progress.value = 0;
-  try {
-    if (!active()) await signIn('');
-    show(message, 'Uploading. Keep this page open.');
+  const done = [];
+  const failed = [];
+  const attempt = async (place, box, upload) => {
+    show(message, `Uploading to ${place}. Keep this page open.`);
+    progress.value = 0;
     progress.hidden = false;
-    await uploadVideo(session.token, post, (value) => { progress.value = value; });
-    show(message, 'Scheduled on YouTube.');
-    compose.file.value = ''; // keeps the caption for TikTok, but stops an accidental second upload
+    try {
+      const { id } = await upload((value) => { progress.value = value; });
+      done.push(place);
+      box.checked = false; // so a retry after the other one fails does not post this one twice
+      return { id, title: post.title, at: post.at };
+    } catch (err) { failed.push(`${place}: ${err.message}`); }
+  };
+  if (toYouTube) {
+    const added = await attempt('YouTube', compose.youtube, async (onProgress) => {
+      if (!active()) await signIn('');
+      return uploadVideo(session.token, post, onProgress);
+    });
+    if (added) {
+      await refresh().catch(() => {}); // the upload worked even if the list did not reload
+      // YouTube can take a while to list a new upload.
+      if (!ytQueue.some(({ id }) => id === added.id)) ytQueue.push(added);
+      showQueue();
+    }
+  }
+  if (toTikTok) {
+    await attempt('TikTok', compose.tiktok, (onProgress) => uploadTikTok(WORKER, tiktok.session, post, onProgress));
+    await refreshTikTok();
+  }
+  show(message, [done.length && `Scheduled on ${done.join(' and ')}.`, ...failed].filter(Boolean).join(' '), failed.length > 0);
+  if (!failed.length) {
+    compose.file.value = ''; // stops an accidental second upload
     compose.file.onchange();
-    await refresh().catch(() => {}); // the upload worked even if the list did not reload
-  } catch (err) { show(message, err.message, true); }
+    compose.youtube.checked = toYouTube;
+    compose.tiktok.checked = toTikTok && !!tiktok.session;
+  }
   submit.disabled = uploading = false;
   progress.hidden = true;
 };
 
-remember({});
-if (active()) {
-  refresh().catch((err) => show($('#ytError'), err.message, true));
-} else if (session.name) {
-  $('#queue').replaceChildren(el('button', { textContent: 'Show my queue', onclick: () => connect('') }));
+// Back from connecting TikTok. The nonce proves this browser started it.
+const back = new URLSearchParams(location.hash.slice(1));
+if (back.has('nonce')) {
+  history.replaceState(null, '', location.pathname);
+  if (back.get('nonce') === sessionStorage.getItem('nonce')) {
+    if (back.has('session')) rememberTikTok({ session: back.get('session') });
+    else show($('#ttError'), back.get('error'), true);
+  }
+  sessionStorage.removeItem('nonce');
 }
+
+remember({});
+rememberTikTok({});
+showQueue();
+if (active()) refresh().catch((err) => show($('#ytError'), err.message, true));
+if (tiktok.session) refreshTikTok();
 
 addEventListener('beforeunload', (event) => { if (uploading) event.preventDefault(); });
 
