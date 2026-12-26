@@ -7,7 +7,10 @@ async function check(res) {
   if (res.ok) return res;
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) throw Object.assign(new Error('Your YouTube sign-in expired. Connect YouTube again.'), { status: 401 });
-  throw Object.assign(new Error(`YouTube said: ${body.error?.message || res.status}`), { limit: LIMITS.includes(body.error?.errors?.[0]?.reason) });
+  throw Object.assign(new Error(`YouTube said: ${body.error?.message || res.status}`), {
+    // YouTube's daily limit can come without a reason from LIMITS, so its message counts too.
+    limit: LIMITS.includes(body.error?.errors?.[0]?.reason) || /exceeded the number of videos/i.test(body.error?.message),
+  });
 }
 
 export function validate({ file, title, caption, at }) {

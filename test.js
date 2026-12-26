@@ -55,6 +55,9 @@ test('knows a full YouTube day from other errors', async () => {
     globalThis.fetch = async () => Response.json({ error: { message: 'no', errors: [{ reason }] } }, { status: 400 });
     await assert.rejects(uploadVideo('t', post, () => {}, () => {}, 0), { limit });
   }
+  // The real daily limit came back without a reason from the list.
+  globalThis.fetch = async () => Response.json({ error: { message: 'The user has exceeded the number of videos they may upload.' } }, { status: 400 });
+  await assert.rejects(uploadVideo('t', post, () => {}, () => {}, 0), { limit: true });
 });
 
 test('queue reads every page of uploads', async () => {
