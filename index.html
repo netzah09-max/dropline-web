@@ -97,24 +97,30 @@
     <p class="muted">TikTok shows only the caption. If you leave it empty, TikTok gets the title.</p>
     <label class="check"><input type="checkbox" name="madeForKids"> This video is made for kids (YouTube)</label>
     <label>Date and time <input type="datetime-local" name="at" required></label>
-    <progress max="1" value="0" aria-label="Uploading" hidden></progress>
     <p id="message" role="status" hidden></p>
     <button class="primary">Schedule</button>
   </form>
   <section aria-labelledby="queueTitle">
     <h2 id="queueTitle">Queue</h2>
-    <p class="muted">Keep this page open until the upload finishes. After that you can close it, and your video goes out on time.</p>
+    <p class="muted">Add as many videos as you like. The ones marked "Waiting" are saved in this browser and upload one by one while this page is open. Once a video says "Scheduled", you can close the page and it goes out on time.</p>
+    <p id="status" role="status" hidden></p>
+    <progress max="1" value="0" aria-label="Uploading" hidden></progress>
+    <div id="holds"></div>
     <div id="queue"></div>
   </section>
 </main>
 <script type="module">
 import { uploadVideo, loadChannel, validate } from './youtube.js';
 import { uploadTikTok, loadTikTok, disconnectTikTok, validateTikTok } from './tiktok.js';
+import { loadWaiting, saveWaiting, removeWaiting } from './queue.js';
 
 const WORKER = 'https://dropline.netzah09.workers.dev';
 
 // Not a secret: Google shows this ID to every visitor. It only works on this website's address.
 const CLIENT_ID = '1044984404370-05ur45jtvqg18n8kovro019uik34j1k9.apps.googleusercontent.com';
+const HOUR = 3600_000;
+// shortcut: the limit of Buffer's free plan, change it if the Buffer account gets a paid plan
+const TIKTOK_SPOTS = 10;
 const SCOPE = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
 
 const $ = (selector) => document.querySelector(selector);
@@ -125,7 +131,10 @@ let session = JSON.parse(localStorage.getItem('youtube') || '{}');
 let tiktok = JSON.parse(localStorage.getItem('tiktok') || '{}');
 let ytQueue = [];
 let ttQueue = [];
-let uploading = false;
+let waiting = [];
+let current; // the id of the video uploading now
+let ytLoaded = false;
+const holds = {}; // place -> { until, why } while it takes no more videos
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -168,6 +177,7 @@ async function refresh() {
   const { name, queue } = await loadChannel(session.token);
   remember({ name });
   ytQueue = queue;
+  ytLoaded = true;
   showQueue();
 }
 async function refreshTikTok() {
@@ -177,6 +187,7 @@ async function refreshTikTok() {
     rememberTikTok({ name });
     ttQueue = queue;
     showQueue();
+    return true;
   } catch (err) {
     if (err.status === 401) rememberTikTok(null);
     show($('#ttError'), err.status ? err.message : 'Could not reach TikTok scheduling. Reload the page to try again.', true);
@@ -185,6 +196,7 @@ async function refreshTikTok() {
 
 function showQueue() {
   const posts = [
+    ...waiting.map((item) => ({ ...item, waiting: true })),
     ...ytQueue.map((post) => ({ ...post, place: 'YouTube', link: `https://studio.youtube.com/video/${post.id}/edit`, action: 'Change or delete in YouTube Studio' })),
     ...ttQueue.map((post) => ({ ...post, place: 'TikTok', link: 'https://publish.buffer.com', action: 'Change or delete in Buffer' })),
   ].sort((a, b) => a.at - b.at);
@@ -198,13 +210,105 @@ function showQueue() {
       el('time', { dateTime: date.toISOString(), textContent: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
       el('div', {},
         el('strong', { dir: 'auto', textContent: post.title }),
-        el('span', { className: 'muted', textContent: `${post.place} · ` }),
-        el('a', { href: post.link, target: '_blank', rel: 'noreferrer', textContent: post.action }))));
+        ...(post.waiting ? waitingDetails(post) : [
+          el('span', { className: 'muted', textContent: `${post.place} · Scheduled · ` }),
+          el('a', { href: post.link, target: '_blank', rel: 'noreferrer', textContent: post.action })]))));
   }
-  if (session.name && !active()) nodes.push(el('button', { textContent: 'Show my YouTube queue', onclick: () => connect('') }));
   if (!nodes.length) nodes.push(el('p', { textContent: session.name || tiktok.session ? 'Nothing scheduled yet.' : 'Connect YouTube or TikTok to see your scheduled videos.' }));
   $('#queue').replaceChildren(...nodes);
+
+  const notes = Object.entries(holds)
+    .filter(([place, { until }]) => until > Date.now() && waiting.some((item) => item.place === place && !item.error))
+    .map(([place, { until, why }]) => el('p', { textContent: `${why} Your videos are safe in the queue. Dropline tries ${place} again at ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} if this page is open.` }));
+  if (session.name && !active()) {
+    const stuck = waiting.some((item) => item.place === 'YouTube' && !item.error);
+    notes.push(el('button', { className: stuck ? 'primary' : '', textContent: stuck ? 'Continue YouTube uploads' : 'Show my YouTube queue', onclick: () => connect('') }));
+  }
+  $('#holds').replaceChildren(...notes);
 }
+function waitingDetails(item) {
+  if (item.id === current) return [el('span', { className: 'muted', textContent: `${item.place} · Uploading now` })];
+  const buttons = [el('button', { textContent: 'Remove', onclick: async () => { await removeWaiting(item.id); await refreshWaiting(); } })];
+  if (item.error && item.at > Date.now()) {
+    buttons.unshift(el('button', { textContent: 'Try again', onclick: async () => {
+      await saveWaiting({ ...waiting.find(({ id }) => id === item.id), error: undefined });
+      await refreshWaiting();
+      work();
+    } }));
+  }
+  return [
+    el('span', { className: item.error ? 'bad' : 'muted', textContent: `${item.place} · ${item.error || 'Waiting'}` }),
+    el('div', { className: 'actions' }, ...buttons),
+  ];
+}
+async function refreshWaiting() {
+  waiting = await loadWaiting();
+  showQueue();
+}
+
+const canUpload = (place) => !(holds[place]?.until > Date.now()) && (place === 'YouTube' ? active() : !!tiktok.session);
+
+async function uploadOne(item) {
+  const youtube = item.place === 'YouTube';
+  const status = $('#status');
+  const progress = $('progress');
+  const onProgress = (value) => { progress.value = value; };
+  try {
+    // Fresh lists first: they show free spots, and a video that already got through before a reload.
+    if (youtube && !ytLoaded) await refresh();
+    if (!youtube && !await refreshTikTok()) throw Object.assign(new Error('Could not reach TikTok scheduling.'), { limit: true });
+    const isSame = ({ title, at }) => at === item.at && title.trim() === (youtube ? item.title : item.caption || item.title).trim();
+    if (!(youtube ? ytQueue : ttQueue).some(isSame)) {
+      if (!youtube && ttQueue.length >= TIKTOK_SPOTS) throw Object.assign(new Error(`TikTok already has ${TIKTOK_SPOTS} scheduled videos, the limit of the free Buffer plan.`), { limit: true });
+      show(status, `Uploading to ${item.place}. Keep this page open.`);
+      progress.value = 0;
+      progress.hidden = false;
+      if (youtube) {
+        const { id } = await uploadVideo(session.token, item, onProgress, (saved) => { item.session = saved; return saveWaiting(item); });
+        ytQueue.push({ id, title: item.title, at: item.at }); // YouTube can take a while to list a new upload
+      } else {
+        await uploadTikTok(WORKER, tiktok.session, item, onProgress);
+      }
+    }
+    await removeWaiting(item.id);
+    show(status, `Scheduled on ${item.place}. ${item.title}`);
+    if (!youtube) await refreshTikTok();
+  } catch (err) {
+    if (err.status === 401) {
+      if (youtube) remember({ expires: 0 });
+      else rememberTikTok(null);
+    } else if (err.limit || err instanceof TypeError) { // TypeError is how fetch says there is no connection
+      holds[item.place] = { until: Date.now() + (err.limit ? HOUR : 60_000), why: err.limit ? err.message : `No connection to ${item.place}.` };
+    } else {
+      await saveWaiting({ ...item, error: err.message });
+    }
+    show(status, `Not scheduled on ${item.place} yet. ${err.message}`, true);
+  }
+  progress.hidden = true;
+}
+
+// The lock stops two open tabs from uploading the same video.
+const work = () => navigator.locks.request('dropline-queue', { ifAvailable: true }, async (lock) => {
+  if (!lock) return;
+  try {
+    while (true) {
+      await refreshWaiting();
+      for (const item of waiting.filter(({ at, error }) => !error && at <= Date.now())) {
+        await saveWaiting({ ...item, error: 'Its time passed before it could upload. Remove it, then add it again with a new time.' });
+        item.error = true;
+      }
+      const item = waiting.find(({ error, place }) => !error && canUpload(place));
+      if (!item) break;
+      current = item.id;
+      showQueue();
+      await uploadOne(item);
+      current = undefined;
+    }
+  } finally {
+    current = undefined;
+    await refreshWaiting();
+  }
+}).catch((err) => show($('#status'), `The queue stopped: ${err.message}`, true));
 
 // Call this straight from a click, or the browser blocks Google's window.
 const signIn = (prompt) => new Promise((resolve, reject) => {
@@ -229,6 +333,7 @@ async function connect(prompt) {
   try {
     await signIn(prompt);
     await refresh();
+    work();
   } catch (err) { show($('#ytError'), err.message, true); }
 }
 $('#connect').onclick = () => connect('select_account');
@@ -237,6 +342,7 @@ $('#disconnect').onclick = () => {
   remember(null);
   show($('#ytError'), '');
   ytQueue = [];
+  ytLoaded = false;
   showQueue();
 };
 
@@ -266,7 +372,6 @@ compose.onsubmit = async (event) => {
   event.preventDefault();
   const message = $('#message');
   const submit = compose.querySelector('button');
-  const progress = $('progress');
   const post = {
     file: compose.file.files[0], title: compose.title.value, caption: compose.caption.value,
     madeForKids: compose.madeForKids.checked, at: new Date(compose.at.value).getTime(),
@@ -276,45 +381,24 @@ compose.onsubmit = async (event) => {
   const problem = !toYouTube && !toTikTok ? 'Connect YouTube or TikTok at the top, then tick where to post.'
     : (toYouTube && validate(post)) || (toTikTok && validateTikTok(post));
   if (problem) return show(message, problem, true);
-  submit.disabled = uploading = true;
-  const done = [];
-  const failed = [];
-  const attempt = async (place, box, upload) => {
-    show(message, `Uploading to ${place}. Keep this page open.`);
-    progress.value = 0;
-    progress.hidden = false;
-    try {
-      const { id } = await upload((value) => { progress.value = value; });
-      done.push(place);
-      box.checked = false; // so a retry after the other one fails does not post this one twice
-      return { id, title: post.title, at: post.at };
-    } catch (err) { failed.push(`${place}: ${err.message}`); }
-  };
-  if (toYouTube) {
-    const added = await attempt('YouTube', compose.youtube, async (onProgress) => {
-      if (!active()) await signIn('');
-      return uploadVideo(session.token, post, onProgress);
-    });
-    if (added) {
-      await refresh().catch(() => {}); // the upload worked even if the list did not reload
-      // YouTube can take a while to list a new upload.
-      if (!ytQueue.some(({ id }) => id === added.id)) ytQueue.push(added);
-      showQueue();
-    }
-  }
-  if (toTikTok) {
-    await attempt('TikTok', compose.tiktok, (onProgress) => uploadTikTok(WORKER, tiktok.session, post, onProgress));
-    await refreshTikTok();
-  }
-  show(message, [done.length && `Scheduled on ${done.join(' and ')}.`, ...failed].filter(Boolean).join(' '), failed.length > 0);
-  if (!failed.length) {
-    compose.file.value = ''; // stops an accidental second upload
+  submit.disabled = true;
+  try {
+    if (toYouTube && !active()) await signIn('');
+    navigator.storage.persist?.(); // asks the browser not to clear waiting videos when the disk gets full
+    const queued = await loadWaiting();
+    const items = [toYouTube && 'YouTube', toTikTok && 'TikTok']
+      .filter((place) => place && !queued.some((item) => item.place === place && item.at === post.at && item.title === post.title))
+      .map((place) => ({ ...post, place, id: crypto.randomUUID() }));
+    await saveWaiting(...items);
+    show(message, items.length ? 'Added to the queue. You can add the next video now.' : 'This video is already in the queue.');
+    compose.file.value = compose.title.value = compose.caption.value = '';
     compose.file.onchange();
-    compose.youtube.checked = toYouTube;
-    compose.tiktok.checked = toTikTok && !!tiktok.session;
+    await refreshWaiting();
+    work();
+  } catch (err) {
+    show(message, err.name === 'QuotaExceededError' ? 'This browser has no space left for waiting videos. Let some upload first, or free up disk space.' : err.message, true);
   }
-  submit.disabled = uploading = false;
-  progress.hidden = true;
+  submit.disabled = false;
 };
 
 // Back from connecting TikTok. The nonce proves this browser started it.
@@ -328,16 +412,20 @@ if (back.has('nonce')) {
   sessionStorage.removeItem('nonce');
 }
 
+const soon = Date.now() + 3600_000;
+compose.at.value = new Date(soon - new Date(soon).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
 remember({});
 rememberTikTok({});
 showQueue();
-if (active()) refresh().catch((err) => show($('#ytError'), err.message, true));
-if (tiktok.session) refreshTikTok();
+await Promise.all([
+  active() && refresh().catch((err) => show($('#ytError'), err.message, true)),
+  tiktok.session && refreshTikTok(),
+]);
+work();
+setInterval(work, 60_000);
 
-addEventListener('beforeunload', (event) => { if (uploading) event.preventDefault(); });
-
-const soon = Date.now() + 3600_000;
-compose.at.value = new Date(soon - new Date(soon).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+addEventListener('beforeunload', (event) => { if (current) event.preventDefault(); });
 </script>
 </body>
 </html>

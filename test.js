@@ -27,7 +27,7 @@ function fakeUpload(answers) {
 test('uploads as a private scheduled video and resumes after a drop', async () => {
   const total = 20 * MB;
   const seen = fakeUpload([more(8 * MB), new Response(null, { status: 503 }), more(10 * MB), more(18 * MB), Response.json({ id: 'abc' })]);
-  assert.equal((await uploadVideo('t', post, () => {}, 0)).id, 'abc');
+  assert.equal((await uploadVideo('t', post, () => {}, () => {}, 0)).id, 'abc');
   assert.equal(seen.status.privacyStatus, 'private');
   assert.equal(Date.parse(seen.status.publishAt), post.at);
   assert.deepEqual(seen.ranges, [
@@ -38,9 +38,31 @@ test('uploads as a private scheduled video and resumes after a drop', async () =
 
 test('gives up instead of looping forever', async () => {
   fakeUpload([]);
-  await assert.rejects(uploadVideo('t', post, () => {}, 0), /kept dropping/);
+  await assert.rejects(uploadVideo('t', post, () => {}, () => {}, 0), /kept dropping/);
   fakeUpload(Array.from({ length: 9 }, () => new Response(null, { status: 308 })));
-  await assert.rejects(uploadVideo('t', post, () => {}, 0), /kept dropping/);
+  await assert.rejects(uploadVideo('t', post, () => {}, () => {}, 0), /kept dropping/);
+});
+
+test('an upload that a reload stopped continues instead of starting twice', async () => {
+  const seen = fakeUpload([more(8 * MB), Response.json({ id: 'abc' })]);
+  await uploadVideo('t', { ...post, session: 'https://session' }, () => {}, () => {}, 0);
+  assert.equal(seen.status, undefined);
+  assert.deepEqual(seen.ranges, [`bytes */${20 * MB}`, `bytes ${8 * MB}-${16 * MB - 1}/${20 * MB}`]);
+});
+
+test('knows a full YouTube day from other errors', async () => {
+  for (const [reason, limit] of [['uploadLimitExceeded', true], ['invalidTitle', false]]) {
+    globalThis.fetch = async () => Response.json({ error: { message: 'no', errors: [{ reason }] } }, { status: 400 });
+    await assert.rejects(uploadVideo('t', post, () => {}, () => {}, 0), { limit });
+  }
+});
+
+test('queue reads every page of uploads', async () => {
+  globalThis.fetch = async (url) => Response.json(
+    url.includes('/channels') ? { items: [{ snippet: { title: 'Me' }, contentDetails: { relatedPlaylists: { uploads: 'U' } } }] }
+    : url.includes('/playlistItems') ? (url.endsWith('pageToken=') ? { items: [{ contentDetails: { videoId: 'a' } }], nextPageToken: 'two' } : { items: [{ contentDetails: { videoId: 'b' } }] })
+    : { items: [{ id: url.at(-1), snippet: { title: 'x' }, status: { publishAt: '2999-01-01T00:00:00Z' } }] });
+  assert.deepEqual((await loadChannel('t')).queue.map((v) => v.id), ['a', 'b']);
 });
 
 test('queue shows only videos still waiting, soonest first', async () => {

@@ -8,7 +8,10 @@ const send = (worker, session, path, method = 'GET', body) =>
 async function check(res) {
   const body = await res.json().catch(() => ({}));
   if (res.ok) return body;
-  throw Object.assign(new Error(body.error || `TikTok scheduling failed (${res.status}).`), { status: res.status });
+  throw Object.assign(new Error(body.error || `TikTok scheduling failed (${res.status}).`), {
+    status: res.status,
+    limit: res.status === 429 || (res.status === 422 && /limit/i.test(body.error)),
+  });
 }
 
 export function validateTikTok({ file, title, caption, at }) {
